@@ -1,5 +1,6 @@
-                                          Autonomous Defusal Rover 
-                                                 By Koray
+<p align="center">Autonomous Defusal Rover</p> 
+<p align="center">By Koray</p> 
+
 ![image alt](https://github.com/koray9012/Bomb-defusal-robot/blob/main/16026.jpg?raw=true)
 An advanced, multi-motor ESP32 rover featuring an onboard mechanical arm with 3 metal-gear servos, LoRa long-range wireless telemetry, and smooth PWM power delivery designed to handle heavy tasks without browning out.
 You can let it run custom autonomous sequences or control it remotely over long distances via its LoRa module.
