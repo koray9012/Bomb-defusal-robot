@@ -28,13 +28,19 @@ Servo spinServo;
 Servo lifterServo;
 Servo gripperServo;
 
-// PWM Channels for Motors (Updated for modern ESP32 Core compatibility)
-const int pwmChannelA = 0;
-const int pwmChannelB = 1;
+// Control Modes: 0 = Drive, 1 = Gripper, 2 = Lifter, 3 = Spinner
+enum ControlTarget {
+  TARGET_DRIVE = 0,
+  TARGET_GRIPPER = 1,
+  TARGET_LIFTER = 2,
+  TARGET_SPINNER = 3
+};
 
-// State Variables
-bool armMode = false;
+volatile ControlTarget activeTarget = TARGET_DRIVE;
 bool gripperOpen = false;
+
+// Servo precision step (degrees)
+const int SERVO_STEP_DEG = 15;
 
 // Current Servo Positions (defaults)
 int currentSpin = 90;
@@ -43,12 +49,12 @@ int currentGripper = 0;
 
 // --- ESP-NOW STRUCT & GLOBALS ---
 typedef struct struct_message {
-  int speedLeft;     
-  int speedRight;    
-  bool lmb;          
+  int speedLeft;
+  int speedRight;
+  bool lmb;
   bool rmb;
   bool mmb;
-  bool isFrozen;     
+  bool isFrozen;
 } struct_message;
 
 struct_message gloveData;
@@ -72,108 +78,140 @@ const char MAIN_PAGE[] PROGMEM = R"rawliteral(
   <title>Defusal Rover Control</title>
   <style>
     body { font-family: Arial, sans-serif; text-align: center; background: #121212; color: #ffffff; margin: 0; padding: 20px; }
-    h1 { color: #ff5252; font-size: 24px; }
-    .mode-indicator { font-size: 18px; margin-bottom: 15px; color: #ffeb3b; }
-    .btn-container { display: grid; grid-template-columns: 100px 100px 100px; grid-gap: 10px; justify-content: center; margin-bottom: 20px; }
-    button { padding: 20px; font-size: 16px; font-weight: bold; background: #333; color: white; border: none; border-radius: 8px; cursor: pointer; user-select: none; }
+    h1 { color: #ff5252; font-size: 24px; margin-bottom: 6px; }
+    .mode-indicator { font-size: 18px; margin-bottom: 18px; color: #ffeb3b; }
+    .layout { display: flex; justify-content: center; align-items: center; gap: 24px; flex-wrap: wrap; }
+    .btn-container { display: grid; grid-template-columns: 100px 100px 100px; grid-gap: 10px; justify-content: center; }
+    button { padding: 20px; font-size: 16px; font-weight: bold; background: #333; color: white; border: none; border-radius: 8px; cursor: pointer; user-select: none; touch-action: manipulation; }
     button:active { background: #555; }
     .btn-up { grid-column: 2; }
     .btn-left { grid-column: 1; grid-row: 2; }
     .btn-stop { grid-column: 2; grid-row: 2; background: #d32f2f; }
     .btn-right { grid-column: 3; grid-row: 2; }
     .btn-down { grid-column: 2; grid-row: 3; }
-    .action-btns { margin-top: 15px; }
-    .wide-btn { padding: 15px 30px; font-size: 18px; background: #0288d1; margin: 5px; border-radius: 8px; border: none; color: white; cursor: pointer; }
-    .wide-btn.active { background: #388e3c; }
+    .side-panel { display: flex; flex-direction: column; gap: 10px; min-width: 140px; }
+    .servo-btn { padding: 16px 18px; font-size: 15px; background: #0288d1; border-radius: 8px; }
+    .servo-btn.active { background: #388e3c; outline: 2px solid #a5d6a7; }
+    .hint { margin-top: 16px; font-size: 13px; color: #b0bec5; }
   </style>
 </head>
 <body>
   <h1>Defusal Rover Command Center</h1>
-  <div class="mode-indicator" id="modeText">Mode: Drive Rover</div>
+  <div class="mode-indicator" id="modeText">Target: Drive Rover</div>
 
-  <div class="btn-container">
-    <button class="btn-up" ontouchstart="sendCommand('up')" onmousedown="sendCommand('up')">UP</button>
-    <button class="btn-left" ontouchstart="sendCommand('left')" onmousedown="sendCommand('left')">LEFT</button>
-    <button class="btn-stop" ontouchstart="sendCommand('stop')" onmousedown="sendCommand('stop')">STOP</button>
-    <button class="btn-right" ontouchstart="sendCommand('right')" onmousedown="sendCommand('right')">RIGHT</button>
-    <button class="btn-down" ontouchstart="sendCommand('down')" onmousedown="sendCommand('down')">DOWN</button>
+  <div class="layout">
+    <div class="btn-container">
+      <button class="btn-up" ontouchstart="handlePress(event, 'up')" onmousedown="sendCommand('up')">UP</button>
+      <button class="btn-left" ontouchstart="handlePress(event, 'left')" onmousedown="sendCommand('left')">LEFT</button>
+      <button class="btn-stop" ontouchstart="handlePress(event, 'stop')" onmousedown="sendCommand('stop')">STOP</button>
+      <button class="btn-right" ontouchstart="handlePress(event, 'right')" onmousedown="sendCommand('right')">RIGHT</button>
+      <button class="btn-down" ontouchstart="handlePress(event, 'down')" onmousedown="sendCommand('down')">DOWN</button>
+    </div>
+
+    <div class="side-panel">
+      <button class="servo-btn" id="btn-gripper" onclick="selectTarget('gripper')">GRIPPER</button>
+      <button class="servo-btn" id="btn-lifter" onclick="selectTarget('lifter')">LIFTER</button>
+      <button class="servo-btn" id="btn-spinner" onclick="selectTarget('spinner')">SPINNER</button>
+    </div>
   </div>
 
-  <div class="action-btns">
-    <button class="wide-btn" id="modeBtn" onclick="toggleMode()">Switch to Arm</button>
-    <button class="wide-btn" id="gripBtn" style="display:none;" onclick="toggleGripper()">Close Gripper</button>
-  </div>
+  <div class="hint" id="hintText">D-pad drives the rover. Tap an active servo button to return to Drive.</div>
 
   <script>
-    let isArmMode = false;
-    let gripClosed = true;
+    let currentTarget = 'drive';
+
+    const labels = {
+      drive: 'Target: Drive Rover',
+      gripper: 'Target: Gripper (UP/DOWN = ±15°)',
+      lifter: 'Target: Lifter (UP/DOWN = ±15°)',
+      spinner: 'Target: Spinner (LEFT/DOWN = -15°, RIGHT/UP = +15°)'
+    };
+
+    function handlePress(e, cmd) {
+      e.preventDefault();
+      sendCommand(cmd);
+    }
 
     function sendCommand(cmd) {
-      fetch('/cmd?action=' + cmd).catch(err => console.log(err));
+      fetch('/cmd?action=' + encodeURIComponent(cmd)).catch(err => console.log(err));
     }
 
-    function toggleMode() {
-      isArmMode = !isArmMode;
-      document.getElementById('modeText').innerText = isArmMode ? "Mode: Mechanical Arm" : "Mode: Drive Rover";
-      document.getElementById('modeBtn').innerText = isArmMode ? "Switch to Rover" : "Switch to Arm";
-      document.getElementById('gripBtn').style.display = isArmMode ? "inline-block" : "none";
-      fetch('/mode?arm=' + (isArmMode ? '1' : '0'));
-    }
+    function selectTarget(target) {
+      currentTarget = (currentTarget === target) ? 'drive' : target;
+      document.getElementById('modeText').innerText = labels[currentTarget];
 
-    function toggleGripper() {
-      gripClosed = !gripClosed;
-      document.getElementById('gripBtn').innerText = gripClosed ? "Close Gripper" : "Open Gripper";
-      document.getElementById('gripBtn').className = gripClosed ? "wide-btn" : "wide-btn active";
-      fetch('/gripper');
+      for (const id of ['gripper', 'lifter', 'spinner']) {
+        const el = document.getElementById('btn-' + id);
+        el.className = (currentTarget === id) ? 'servo-btn active' : 'servo-btn';
+      }
+
+      fetch('/target?to=' + encodeURIComponent(currentTarget)).catch(err => console.log(err));
     }
   </script>
 </body>
 </html>
 )rawliteral";
 
+void stopMotors() {
+  digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
+  ledcWrite(ENA, 0);
+  ledcWrite(ENB, 0);
+}
+
 // --- Motor & Action Core Function ---
 void executeAction(String action) {
-  if (!armMode) {
-    // --- DRIVING MODE ---
+  if (activeTarget == TARGET_DRIVE) {
     if (action == "up") {
       digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
       digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
-      ledcWrite(pwmChannelA, 200); ledcWrite(pwmChannelB, 200);
+      ledcWrite(ENA, 200); ledcWrite(ENB, 200);
     } else if (action == "down") {
       digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
       digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
-      ledcWrite(pwmChannelA, 200); ledcWrite(pwmChannelB, 200);
+      ledcWrite(ENA, 200); ledcWrite(ENB, 200);
     } else if (action == "left") {
       digitalWrite(IN1, LOW); digitalWrite(IN2, HIGH);
       digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW);
-      ledcWrite(pwmChannelA, 180); ledcWrite(pwmChannelB, 180);
+      ledcWrite(ENA, 180); ledcWrite(ENB, 180);
     } else if (action == "right") {
       digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW);
       digitalWrite(IN3, LOW); digitalWrite(IN4, HIGH);
-      ledcWrite(pwmChannelA, 180); ledcWrite(pwmChannelB, 180);
+      ledcWrite(ENA, 180); ledcWrite(ENB, 180);
     } else if (action == "stop") {
-      digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
-      digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
-      ledcWrite(pwmChannelA, 0); ledcWrite(pwmChannelB, 0);
+      stopMotors();
     }
-  } else {
-    // --- ARM CONTROL MODE ---
-    digitalWrite(IN1, LOW); digitalWrite(IN2, LOW);
-    digitalWrite(IN3, LOW); digitalWrite(IN4, LOW);
-    ledcWrite(pwmChannelA, 0); ledcWrite(pwmChannelB, 0);
+    return;
+  }
 
-    if (action == "left") {
-      currentSpin = constrain(currentSpin - 10, 0, 180);
-      spinServo.write(currentSpin);
-    } else if (action == "right") {
-      currentSpin = constrain(currentSpin + 10, 0, 180);
-      spinServo.write(currentSpin);
-    } else if (action == "up") {
-      currentLifter = constrain(currentLifter + 10, 0, 180);
+  // In any servo mode, keep drive motors stopped
+  stopMotors();
+
+  if (activeTarget == TARGET_GRIPPER) {
+    if (action == "up") {
+      currentGripper = constrain(currentGripper + SERVO_STEP_DEG, 0, 180);
+      gripperOpen = currentGripper > 0;
+      gripperServo.write(currentGripper);
+    } else if (action == "down") {
+      currentGripper = constrain(currentGripper - SERVO_STEP_DEG, 0, 180);
+      gripperOpen = currentGripper > 0;
+      gripperServo.write(currentGripper);
+    }
+  } else if (activeTarget == TARGET_LIFTER) {
+    if (action == "up") {
+      currentLifter = constrain(currentLifter + SERVO_STEP_DEG, 0, 180);
       lifterServo.write(currentLifter);
     } else if (action == "down") {
-      currentLifter = constrain(currentLifter - 10, 0, 180);
+      currentLifter = constrain(currentLifter - SERVO_STEP_DEG, 0, 180);
       lifterServo.write(currentLifter);
+    }
+  } else if (activeTarget == TARGET_SPINNER) {
+    if (action == "left" || action == "down") {
+      currentSpin = constrain(currentSpin - SERVO_STEP_DEG, 0, 180);
+      spinServo.write(currentSpin);
+    } else if (action == "right" || action == "up") {
+      currentSpin = constrain(currentSpin + SERVO_STEP_DEG, 0, 180);
+      spinServo.write(currentSpin);
     }
   }
 }
@@ -184,7 +222,6 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
     memcpy(&gloveData, incomingData, sizeof(gloveData));
     lastEspNowPacketTime = millis();
 
-    // Map incoming controller data to driving actions
     if (gloveData.isFrozen) {
       executeAction("stop");
     } else if (gloveData.speedLeft > 50 && gloveData.speedRight > 50) {
@@ -199,7 +236,6 @@ void OnDataRecv(const esp_now_recv_info_t *recv_info, const uint8_t *incomingDat
       executeAction("stop");
     }
 
-    // Register peer and send telemetry acknowledgment back (2-way handshake)
     if (!controllerKnown && recv_info->src_addr != NULL) {
       memcpy(controllerMac, recv_info->src_addr, 6);
       esp_now_peer_info_t peerInfo = {};
@@ -223,16 +259,29 @@ void handleRoot() {
   server.send(200, "text/html", MAIN_PAGE);
 }
 
+void handleTarget() {
+  if (server.hasArg("to")) {
+    String to = server.arg("to");
+    if (to == "gripper") activeTarget = TARGET_GRIPPER;
+    else if (to == "lifter") activeTarget = TARGET_LIFTER;
+    else if (to == "spinner") activeTarget = TARGET_SPINNER;
+    else activeTarget = TARGET_DRIVE;
+    stopMotors();
+  }
+  server.send(200, "text/plain", "OK");
+}
+
 void handleMode() {
   if (server.hasArg("arm")) {
-    armMode = server.arg("arm").toInt() == 1;
+    activeTarget = (server.arg("arm").toInt() == 1) ? TARGET_LIFTER : TARGET_DRIVE;
+    stopMotors();
   }
   server.send(200, "text/plain", "OK");
 }
 
 void handleGripper() {
   gripperOpen = !gripperOpen;
-  currentGripper = gripperOpen ? 90 : 0; 
+  currentGripper = gripperOpen ? 90 : 0;
   gripperServo.write(currentGripper);
   server.send(200, "text/plain", "OK");
 }
@@ -254,7 +303,6 @@ void setup() {
   pinMode(IN3, OUTPUT);
   pinMode(IN4, OUTPUT);
 
-  // Setup PWM channels
   ledcAttach(ENA, 30000, 8);
   ledcAttach(ENB, 30000, 8);
 
@@ -268,12 +316,10 @@ void setup() {
   lifterServo.attach(PIN_LIFTER, 500, 2400);
   gripperServo.attach(PIN_GRIPPER, 500, 2400);
 
-  // Default positions
   spinServo.write(currentSpin);
   lifterServo.write(currentLifter);
   gripperServo.write(currentGripper);
 
-  // Start Wi-Fi AP & ESP-NOW in Dual Mode (WIFI_AP_STA)
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP(ssid, password);
 
@@ -281,9 +327,9 @@ void setup() {
     esp_now_register_recv_cb(OnDataRecv);
   }
 
-  // Setup Web Server Routes
   server.on("/", handleRoot);
   server.on("/cmd", handleCommand);
+  server.on("/target", handleTarget);
   server.on("/mode", handleMode);
   server.on("/gripper", handleGripper);
   server.begin();
@@ -291,10 +337,4 @@ void setup() {
 
 void loop() {
   server.handleClient();
-
-  // If ESP-NOW signal is lost for more than 500ms, halt motion for safety
-  if (millis() - lastEspNowPacketTime > 500 && lastEspNowPacketTime != 0) {
-    // Only stop if web browser isn't actively overriding
-    // (Optional safety failsafe)
-  }
 }
