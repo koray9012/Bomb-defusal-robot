@@ -34,7 +34,7 @@ To use the defusal rover, first make sure your custom 2S 18650 battery pack is w
 
 3.Wait for the 3-second initialization and stabilization delay.
 
-2. Execution Sequence
+2. Execution
 1.The rover automatically starts its predefined pickup and object clearance sequence:
 
 • Drives forward for 2 seconds with gradual speed ramping.
@@ -50,6 +50,15 @@ To use the defusal rover, first make sure your custom 2S 18650 battery pack is w
 • Raises the lifter straight up to 180 degrees for 2 seconds.
 
 • Reverses backward to complete the mission.
+
+3. Control
+1. After the sequince is done the instructions are:
+
+• Connect to the local wifi of the Esp-32
+
+• Open a browser and search for 192.168.4.1
+
+• When you enter you will see your buttons for moving everything which work by you first choosing what to move and press the main direction arrows and in the top you see the feed of the espcam
 
 ## Why I made it:
 
